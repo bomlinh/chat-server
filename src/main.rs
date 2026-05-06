@@ -1,6 +1,6 @@
 mod chat;
 
-use std::net::TcpListener;
+use std::net::{TcpListener, SocketAddr, TcpStream};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -12,8 +12,8 @@ fn main() {
     let server = TcpListener::bind(ADDR).expect("Couldn't bind to address");
     server.set_nonblocking(true).expect("Couldn't set non-blocking");
 
-    let mut clients = vec![];
-    let (tx, rx) = mpsc::channel::<String>();
+    let mut clients: Vec<(SocketAddr, TcpStream)> = vec![];
+    let (tx, rx) = mpsc::channel::<(SocketAddr, String)>();
 
     println!("Server running on {}", ADDR);
 
@@ -23,21 +23,27 @@ fn main() {
             println!("New connection from {}", addr);
             let tx = tx.clone();
             let socket_clone = socket.try_clone().expect("Failed to clone socket");
-            clients.push(socket_clone);
+            clients.push((addr, socket_clone));
 
             thread::spawn(move || loop {
                 if let Some(msg) = rx_message(&socket) {
-                    println!("{}: {}", addr, msg);
-                    tx.send(msg).expect("Couldn't send");
+                    println!("Log Server (from {}): {}", addr, msg);
+                    tx.send((addr, msg)).expect("Couldn't send");
                 }
                 thread::sleep(Duration::from_millis(100));
             });
         }
         // Broadcast message to clients
-        if let Ok(msg) = rx.try_recv() {
+        if let Ok((sender_addr, msg)) = rx.try_recv() {
             let msg_bytes = format_message(&msg);
-            clients = clients.into_iter().filter_map(|mut client| {
-                client.write_all(&msg_bytes).map(|_| client).ok()
+
+            clients = clients.into_iter().filter_map(|(client_addr, mut client)| {
+               if client_addr != sender_addr {
+                   client.write_all(&msg_bytes).map(|_| (client_addr, client)).ok()
+               } else {
+                   // No send message but still keep client in client list
+                   Some((client_addr, client))
+               }
             }).collect();
         }
         thread::sleep(Duration::from_millis(100));
